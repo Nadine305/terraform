@@ -1,12 +1,5 @@
-
 pipeline {
-
-    agent {
-        docker {
-            image 'zenika/terraform-aws-cli:latest'
-            args '-u 0:0'
-        }
-    }
+    agent any
 
     options {
         timestamps()
@@ -23,10 +16,8 @@ pipeline {
     }
 
     environment {
-        AWS_ACCESS_KEY_ID = credentials('aws-access-key-id')
-        AWS_SECRET_ACCESS_KEY = credentials('aws-secret-access-key')
         AWS_DEFAULT_REGION = 'us-east-1'
-
+        AWS_SHARED_CREDENTIALS_FILE = '.jenkins-aws/credentials'
         TF_IN_AUTOMATION = 'true'
         TF_INPUT = 'false'
     }
@@ -49,6 +40,31 @@ pipeline {
             }
         }
 
+        stage('Configure AWS Credentials') {
+            steps {
+                withCredentials([
+                    file(credentialsId: 'aws-token', variable: 'AWS_CSV_FILE')
+                ]) {
+                    sh '''
+                        set +x
+                        mkdir -p .jenkins-aws
+
+                        awk -F',' 'NR==2 {
+                            gsub(/\\r/, "")
+                            gsub(/"/, "")
+                            print "[default]"
+                            print "aws_access_key_id = " $2
+                            print "aws_secret_access_key = " $3
+                        }' "$AWS_CSV_FILE" > .jenkins-aws/credentials
+
+                        chmod 600 .jenkins-aws/credentials
+
+                        aws sts get-caller-identity
+                    '''
+                }
+            }
+        }
+
         stage('Terraform Init') {
             steps {
                 sh 'terraform init -input=false'
@@ -58,10 +74,10 @@ pipeline {
         stage('Select or Create Workspace') {
             steps {
                 sh '''
-                    if terraform workspace select "$TF_WORKSPACE"; then
+                    if terraform workspace list | sed 's/^[* ]*//' | grep -Fxq "$TF_WORKSPACE"; then
+                        terraform workspace select "$TF_WORKSPACE"
                         echo "Workspace already exists"
                     else
-                        echo "Creating workspace: $TF_WORKSPACE"
                         terraform workspace new "$TF_WORKSPACE"
                     fi
 
@@ -120,7 +136,10 @@ pipeline {
         }
 
         always {
-            sh 'rm -f tfplan || true'
+            sh '''
+                rm -f tfplan
+                rm -rf .jenkins-aws
+            '''
         }
     }
 }
