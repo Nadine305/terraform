@@ -1,24 +1,31 @@
 
 pipeline {
-    agent any
+
+    agent {
+        docker {
+            image 'zenika/terraform-aws-cli:latest'
+            args '-u 0:0'
+        }
+    }
 
     options {
         timestamps()
         disableConcurrentBuilds()
+        skipDefaultCheckout(true)
     }
 
     parameters {
         choice(
             name: 'TF_WORKSPACE',
             choices: ['dev', 'stage', 'prod'],
-            description: 'Choose Terraform environment'
+            description: 'Select Terraform Workspace'
         )
     }
 
     environment {
         AWS_ACCESS_KEY_ID = credentials('aws-access-key-id')
         AWS_SECRET_ACCESS_KEY = credentials('aws-secret-access-key')
-        AWS_DEFAULT_REGION = 'eu-north-1'
+        AWS_DEFAULT_REGION = 'us-east-1'
 
         TF_IN_AUTOMATION = 'true'
         TF_INPUT = 'false'
@@ -32,68 +39,84 @@ pipeline {
             }
         }
 
+        stage('Check Tools') {
+            steps {
+                sh '''
+                    terraform --version
+                    aws --version
+                    git --version
+                '''
+            }
+        }
+
         stage('Terraform Init') {
             steps {
-                sh 'terraform init'
+                sh 'terraform init -input=false'
             }
         }
 
         stage('Select or Create Workspace') {
             steps {
-                script {
-                    def ws = params.TF_WORKSPACE
+                sh '''
+                    if terraform workspace select "$TF_WORKSPACE"; then
+                        echo "Workspace already exists"
+                    else
+                        echo "Creating workspace: $TF_WORKSPACE"
+                        terraform workspace new "$TF_WORKSPACE"
+                    fi
 
-                    sh """
-                        if terraform workspace select ${ws}; then
-                            echo "Workspace ${ws} already exists"
-                        else
-                            echo "Workspace ${ws} does not exist"
-                            terraform workspace new ${ws}
-                        fi
-                    """
-                }
+                    terraform workspace show
+                '''
             }
         }
 
         stage('Terraform Plan') {
             steps {
-                sh """
+                sh '''
                     terraform plan \
-                    -var-file=${params.TF_WORKSPACE}.tfvars \
+                    -input=false \
+                    -var-file="${TF_WORKSPACE}.tfvars" \
                     -out=tfplan
-                """
+                '''
             }
         }
 
         stage('Manual Approval') {
             steps {
                 script {
-                    input(
-                        message: "Review the Terraform plan for ${params.TF_WORKSPACE}. Do you want to apply?",
-                        ok: 'Approve and Apply'
-                    )
+                    timeout(time: 30, unit: 'MINUTES') {
+                        input(
+                            message: "Apply Terraform changes to ${params.TF_WORKSPACE}?",
+                            ok: 'Approve Apply'
+                        )
+                    }
                 }
             }
         }
 
         stage('Terraform Apply') {
             steps {
-                sh 'terraform apply -auto-approve tfplan'
+                sh '''
+                    terraform apply \
+                    -input=false \
+                    -auto-approve \
+                    tfplan
+                '''
             }
         }
     }
 
     post {
         success {
-            echo 'Terraform deployment completed successfully!'
+            echo 'Terraform deployment successful!'
         }
 
         failure {
-            echo 'Pipeline failed. Check the Jenkins console output.'
+            echo 'Terraform deployment failed!'
         }
 
         aborted {
-            echo 'Deployment was cancelled.'
+            echo 'Deployment aborted or approval timed out!'
         }
 
         always {
