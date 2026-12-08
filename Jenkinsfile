@@ -49,31 +49,26 @@ stage('Configure AWS Credentials') {
                 set +x
                 mkdir -p .jenkins-aws
 
-                python3 - "$AWS_CSV_FILE" <<'PY'
-import csv
-import sys
+                awk -F',' '
+                    NR==2 {
+                        gsub(/\\r/, "", $1)
+                        gsub(/\\r/, "", $2)
+                        gsub(/"/, "", $1)
+                        gsub(/"/, "", $2)
 
-with open(sys.argv[1], newline='', encoding='utf-8-sig') as f:
-    reader = csv.reader(f)
-    rows = list(reader)
-
-# First row is the header; second row contains the keys
-access_key = rows[1][0].strip()
-secret_key = rows[1][1].strip()
-
-with open('.jenkins-aws/credentials', 'w') as f:
-    f.write('[default]\\n')
-    f.write(f'aws_access_key_id = {access_key}\\n')
-    f.write(f'aws_secret_access_key = {secret_key}\\n')
-PY
+                        print "[default]"
+                        print "aws_access_key_id = " $1
+                        print "aws_secret_access_key = " $2
+                    }
+                ' "$AWS_CSV_FILE" > .jenkins-aws/credentials
 
                 chmod 600 .jenkins-aws/credentials
+
                 aws sts get-caller-identity
             '''
         }
     }
 }
-
         stage('Terraform Init') {
             steps {
                 sh 'terraform init -input=false'
